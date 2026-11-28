@@ -9,7 +9,8 @@ The project follows a lightweight [SemVer](https://semver.org/) scheme.
 
 ## [1.6.0] — 2026-11-28
 
-**被动召回升级为「小模型判定」：先判断这一轮是不是记忆依赖型，是才检索；默认行为不变。**
+**被动召回升级为「小模型判定」：先判断这一轮是不是记忆依赖型，是才检索。默认档改为 `semantic`（择召回），
+`auto` 保留为回滚档；`mode='auto'` 的行为仍逐字节等于 1.5.9。**
 主动召回（`memory_recall`）、FAIR-DRI（`engine/recall-index.js`）、评分链路（`memory_judge`）
 与归档逻辑**全部未改动**。
 

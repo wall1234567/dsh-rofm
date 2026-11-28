@@ -69,7 +69,8 @@ function listSources(dir) {
       continue
     }
     for (const entry of entries) {
-      if (entry.name === 'node_modules' || entry.name === 'memory' || entry.name === '.git') continue
+      // Vendored encoder + ONNX runtime: assets, not first-party runtime source.
+      if (entry.name === 'node_modules' || entry.name === 'memory' || entry.name === '.git' || entry.name === 'model') continue
       const full = path.join(current, entry.name)
       if (entry.isDirectory()) stack.push(full)
       else if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.mjs'))) out.push(full)

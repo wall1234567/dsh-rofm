@@ -620,6 +620,38 @@ export const DEFAULT_CONFIG = {
 }
 ```
 
+> **v1.6.0 addendum — `recall.trigger`（被动召回触发层，engine key）。**
+> `DEFAULT_CONFIG.recall.trigger` 与 `engine/passive-trigger/index.js` 的
+> `defaultTriggerConfig` 逐字段相同（`test/config-consistency.test.mjs` 与
+> `test/passive-trigger-policy.test.mjs` 钉住）；随包 `config.json` 使用同一组默认值，
+> **没有产品覆盖**。默认 `mode='semantic'`；`mode='auto'` 逐字节等于 v1.5.9 的「每条真实用户消息都检索」（回滚档）；
+> 只有 `mode='semantic'` 才启动编码器 worker。默认 `threshold=0.569` 等于
+> `head.js` 的 `HEAD_THRESHOLD`。校验走 `engine/config.js` 的 `enumField` /
+> `numberField` / `stringArrayField`，非法值回退默认并产生 warning；
+> `normalizeTriggerConfig` 在运行时按同一范围再夹一次。判定语义、训练头、闸门顺序与
+> 降级契约见 §6.14。
+>
+> | key | 默认 | 允许范围 | 含义 |
+> | --- | --- | --- | --- |
+> | `mode` | `'semantic'` | `auto` / `semantic` / `off` | `semantic`=先判定再检索（默认）；`auto`=回滚（每条真实用户消息都检索）；`off`=关闭被动召回（`memory_recall` 仍可用） |
+> | `backend` | `'auto'` | `auto` / `node` / `web` | ONNX 运行时选择；`auto` 优先 `onnxruntime-node`，否则 WASM（`<modelsDir>/ort` 或 `onnxruntime-web`） |
+> | `threshold` | `0.569` | `[0,1]` | 训练头输出的记忆依赖概率阈值，越高触发越少 |
+> | `maxChars` | `120` | `16..512`（整数） | 送入编码器的用户消息截断长度 |
+> | `maxTokens` | `128` | `16..512`（整数） | 编码器 token 预算 |
+> | `timeoutMs` | `250` | `10..2000`（整数） | 同步判定硬超时；超时按现状触发（fail-open） |
+> | `maxConsecutiveSkips` | `8` | `0..1000`（整数） | 连续跳过该轮数后强制触发一次；`0`=关闭迟滞 |
+> | `idleUnloadMs` | `0` | `0..3600000`（整数） | 空闲卸载编码器；`0`=不卸载（原生运行时下卸载不保证归还内存） |
+> | `modelsDir` | `''` | 字符串 | 非空则优先；`''`=默认解析顺序：包内 `engine/passive-trigger/model/` → `$DSH_HOME/rofm/models`（默认 `~/.dsh/rofm/models`）；相对路径相对插件目录，支持 `~/` 展开 |
+>
+> 编码器与 ONNX 运行时**随包**：`engine/passive-trigger/model/` 合计 **33.8 MB**
+> （bge-small-zh-v1.5 int8 ONNX、词表/tokenizer 配置与 `onnxruntime-web` 1.20.1 的 WASM
+> 运行时）；包含模型后的包体积约 **36.5 MB**（tarball **19.16 MB**），安装后即可用，无需下载。
+> 默认解析顺序为 `recall.trigger.modelsDir` → 包内 `engine/passive-trigger/model/` →
+> `$DSH_HOME/rofm/models`；旧版 `node tools/fetch-model.mjs` 装到 `$DSH_HOME/rofm/models`
+> 的目录仍兼容，可作为回退或覆盖。训练头 `engine/passive-trigger/head.js`
+> （512 维逻辑回归、4 KB 权重）随包发布，只有权重数字，不含对话文本或个人信息；训练数据与
+> 脚本在仓库外。
+
 Validation: percentages clamped to (0, 100], `min <= max`, μ/σ > 0,
 `firstGenMax >= 0`, `targetChunkChars >= minChunkChars >= 1`, α bounds inside
 [0.01, 1]. v1.4.0 adds enum validation (`recall.mode`, `time.mode`, `event.mode`,
@@ -3351,6 +3383,103 @@ rules are still appended separately by the adapter.
 
 ---
 
+### 6.14 v1.6.0 被动召回触发层（`engine/passive-trigger/*`）
+
+v1.6.0 在 `lib/plugin.js` 的 `onInboxInserted` 里、`state.gateMinAlpha` 之后与
+`engine.recall` 之前增加一个同步判定：`recall.trigger` 决定「这一轮是不是记忆依赖型」，
+只有判定为是才执行被动召回。判定语义**不是**「要不要调检索器」——检索本身是内存里的毫秒级
+字面匹配，先判后搜不省算力；被优化的是**上下文**：普通问答、确认语与「继续」这类承接语
+不再注入无关回忆块。默认 `mode='semantic'`（未装模型时自动降级为 `auto`，等于 v1.5.9）；
+`mode='semantic'` 才启用；`mode='off'` 关闭被动召回，`memory_recall` 工具仍可用。
+`engine/recall-index.js`、FAIR-DRI、`memory_judge` 评分链路与 `lib/recall-tool.js`
+（主动召回）全部未改动。
+
+**判定语义**：每条真实用户消息只判定一次；判定是确定性的（同一消息 + 同一会话状态得到同一决策），
+不写盘、不推进注入块与车道；只有内存里的门控计数（连续跳过/累计触发）会变化，且不持久化。
+
+**判定头**：冻结的 bge-small-zh-v1.5（int8 ONNX，24 MB，随包）把**当前用户消息**编码成 512 维向量
+（CLS pooling + L2 归一化），接 `head.js` 的 512 维逻辑回归头（4 KB 权重 + 偏置，随包发布）：
+`score = sigmoid(w·v + b)`（`b = 0.066043`），默认 `threshold = HEAD_THRESHOLD = 0.569`；
+`HEAD_VERSION = 2`。线索层仍标记硬指代（置 `force`，**直接触发**，不加载模型）与寒暄、致谢、
+`继续`、元问题（`你是什么模型`，抑制）。**线索权重不再进入分数**——训练头已在这些消息上
+训练过，重复计分会破坏阈值标定；闸门只消费 `force` 与训练头分数。
+
+**训练与数据**：头在仓库外离线训练，5124 条样本（2381 正例）= 合成语料 + 公开示例（PUB01，MIT）
+日记负例 + 18/27 个公开示例事实组 ×10 权重 + 140 条真实聊天提问负例；验证集 1372 条，
+AUC **0.994**；留出的 9 个事实组在验证集上 TPR **1.000**，108 题整体 **104/108（96.3%）**。
+包内只有权重数字，不含任何对话文本或个人信息；训练数据与脚本不在仓库。
+
+**为什么放弃原型余弦**：双编码器无法区分「提到过去」与「询问过去」——300 条日记陈述上旧原型
+打分器触发 275 条（91.7%），训练头 0 条；因此改为在冻结编码器上训练逻辑回归头。
+
+**为什么不选生成式小模型**：Qwen3-0.6B 的公开 ONNX（q4f16 / int8）在同一提示词下恒定输出
+「要」（6、108、300、200 条测试全部如此），零样本不可用；只有 logit margin 有信号（AUC 0.84）。
+词表裁剪 543→297 MB（输出不变），int8 量化对该图空操作，延迟 226–378 ms、RSS 673–1884 MB。
+
+**闸门规则顺序**（`decidePassiveRecall`）：
+
+1. `mode='off'` → `skip`（`mode-off`），不跑任何证据。
+2. 其余非 `semantic` 的生效模式（`auto` 与降级后的 `auto`）→ `trigger`（`mode-auto`）。
+3. `cues.force`（硬指代）→ `trigger`（`cue`），不跑嵌入。
+4. 无训练头分数（模型未就绪/缺失/超时）→ `trigger`（`no-model`，fail-open）。
+5. `score >= threshold` → `trigger`（`score`）。
+6. `maxConsecutiveSkips > 0` 且 `skips >= maxConsecutiveSkips` → `trigger`（`hysteresis`）。
+7. 否则 → `skip`（`score-below`）。
+
+触发清空 `skips`，跳过递增 `skips`；阈值与迟滞上限都可以按次覆盖（工具与测试用）。
+
+**同步协议**：`agent/inbox/inserted` 是普通监听器，宿主不 `await`，因此编码器跑在
+**worker 线程**（`embed-worker.mjs`）。主线程为每次判定分配 64 字节 `SharedArrayBuffer`：
+`Int32Array` 的 `[0]` 是完成标志（0=pending、1=ok、2=error）、`[1]` 回显请求 id；
+`Float64Array`（字节偏移 32）只写一个 `score`。`worker.postMessage` 后主线程
+`Atomics.wait(ctl, 0, 0, timeoutMs)` 同步等待；超时或 id 不匹配返回 `null`（闸门 fail-open），
+连续 3 次超时把 worker 视为损坏。worker 常驻并 `unref()`；首次触发时后台预热，预热中的轮次
+按 `auto` 触发；`idleUnloadMs>0` 才在空闲后卸载（默认 0：原生运行时下终止 worker 不保证归还
+内存）。包内实测单次判定耗时 **13–25 ms**（含 worker 同步等待；`backend` 可选
+`onnxruntime-node` / WASM）。
+
+**降级契约**：任何失败都只降级、不抛错，进程内同一原因只 WARN 一次；绝不因为触发层
+少召回一次。`probeEncoder` 判不可用时 `applyAvailability` 把生效模式改为 `auto`；
+worker 后续失败由 `scoreSync() -> null` 的 fail-open 承接。
+
+| 条件 | 行为 |
+| --- | --- |
+| `mode='auto'`（回滚） | 触发，等于 v1.5.9；不建 worker、不读模型文件 |
+| 默认 `semantic` 但未找到模型（包内 `model/` 被裁剪，或 `modelsDir` 目录缺文件） | 自动降级为 `auto`，只 WARN 一次 |
+| ONNX 运行时缺失 | 同上（`<modelsDir>/ort` 的 WASM 运行时与可解析的 `onnxruntime-node/web` 都没有时） |
+| 编码器未就绪 / 预热中 | 本轮触发（fail-open），不等待 |
+| 单次判定超时 | 本轮触发；连续 3 次超时视为 worker 损坏并降级 |
+| worker 崩溃 / 加载失败 | 进程内后续判定均 fail-open（每轮触发，等价于 `auto`），WARN 一次 |
+| 配置非法 | `engine/config.js` / `normalizeTriggerConfig` 回退默认并产生 warning |
+
+**跳过的副作用边界**：跳过只跳过「检索」。消息去重、媒体暂存/清理、`memory_recall`
+工具重置（`resetAttempts`）、QQ 非主人 α 门控（`state.gateMinAlpha`）、唤醒提示词清洗等
+前置副作用全部照常执行；注入块、车道状态（FAIR-DRI）与回顾态都不推进——与「这轮检索
+没有命中」等价，不产生任何「跳过」的状态痕迹。门控计数不持久化。
+
+**引擎模块与导出**：`engine/passive-trigger/` 下
+`{index,policy,cues,tokenizer,head,gate,embedder}.js` + `embed-worker.mjs`，只依赖 Node 内置模块。
+`index.js` 是适配层入口：`createPassiveTrigger` / `defaultTriggerConfig` /
+`PASSIVE_TRIGGER_VERSION`，并再导出 `createGateState` / `scoreCues` / `describeDecision`；
+内部单测直接导入 `decidePassiveRecall` / `cosine` / `maxCosine` / `probeEncoder` /
+`createEmbedder` / `resolveModelsDir` / `normalizeTriggerConfig` / `applyAvailability` /
+`createTokenizer` / `loadVocab`，以及 `head.js` 的 `scoreHead` / `HEAD_WEIGHTS` /
+`HEAD_BIAS` / `HEAD_THRESHOLD` / `HEAD_DIMENSION` / `HEAD_VERSION` / `HEAD_META`。
+`DEFAULT_CONFIG.recall.trigger` 与 `defaultTriggerConfig` 逐字段一致，由
+`test/config-consistency.test.mjs` 与 `test/passive-trigger-policy.test.mjs` 钉住；
+`PASSIVE_TRIGGER_VERSION = 2`。
+
+**模型与运行时位置**：编码器与 ONNX 运行时**随包**。`engine/passive-trigger/model/` 合计
+**33.8 MB**（bge-small-zh-v1.5 int8 ONNX、词表/tokenizer 配置与 `onnxruntime-web` 1.20.1 的
+WASM 运行时）；包含模型后包体积约 **36.5 MB**（tarball **19.16 MB**），安装后即可用，无需下载。
+默认解析顺序：`recall.trigger.modelsDir` → 包内 `engine/passive-trigger/model/` →
+`$DSH_HOME/rofm/models`（默认 `~/.dsh/rofm/models`）；旧版 `tools/fetch-model.mjs` 装到
+`$DSH_HOME/rofm/models` 的目录仍兼容，可作为回退或覆盖（`--dir` / `--zip` / `--runtime none`
+等选项不变）。已能解析 `onnxruntime-node` 的机器会自动优先使用。训练头 `head.js` 的 4 KB 权重
+随包发布，只有权重数字，不含任何对话文本或个人信息。
+
+---
+
 ## 7. Public API (`engine/index.js`)
 
 ```js
@@ -4250,6 +4379,14 @@ Required coverage (v1.3.0 baseline, still enforced):
       `config.json` and validated by `normalizeCompatConfig`; the version/CHANGELOG
       gate (`config-consistency` + `release`) reads 1.5.7.
 
+30. v1.6.0 passive-trigger coverage (2026-11-28; 7 files):
+    - `test/passive-trigger-tokenizer.test.mjs`: BERT WordPiece 的 CJK 单字/标点/`[UNK]` 回退、大小写重试与真实 `vocab.txt` 下的 token 截断（无模型时跳过）。
+    - `test/passive-trigger-cues.test.mjs`: 硬指代 `force`、寒暄/致谢/`继续`/元问题的抑制标记、自述线索与「显式指代压过寒暄」。
+    - `test/passive-trigger-gate.test.mjs`: 七条闸门规则的顺序、单一 `score` 比较、状态计数与阈值覆盖；`cosine`/`maxCosine` 仍保留给工具与测试。
+    - `test/passive-trigger-policy.test.mjs`: `defaultTriggerConfig` 与 `DEFAULT_CONFIG` 逐字段一致、`HEAD_WEIGHTS` 维度/`HEAD_THRESHOLD`、非法值回退/夹取、`modelsDir` 解析、可用性降级与 façade 生命周期。
+    - `test/passive-trigger-adapter.test.mjs`: `lib/plugin.js` 接入的 `auto`/`off`/fail-open、配置重建与 dispose、消息去重/门控等副作用不被跳过。
+    - `test/passive-trigger-encoder.test.mjs`: 真实编码器的 512 维 CLS+L2 单位向量、训练头概率、同步预算与未就绪返回 `null`（无模型时跳过）。
+    - `test/passive-trigger-integration.test.mjs`: 真实 `onInboxInserted` 端到端——`auto` 注入不变、`off` 只跳过检索、`semantic` 硬线索触发。
 
 As of the v1.2.1 revision the suites were **188/188 (engine)** and **115/115
 (adapter)**; v1.3.0 measured **493 (491 pass + 2 skip)**. The release gate is

@@ -19,6 +19,27 @@
 > （N = 累计归档段数），归档不再把宿主会重新注入的 pinned 上下文写进注记；新增
 > `tools/selfcheck.mjs` 独立自检工具（见 §7）。
 >
+> **v1.6.0（本版：被动召回升级为训练逻辑回归头，2026-11-28）**
+>
+> - **默认改为择召回**：新增 `recall.trigger` 配置块，默认 `mode='semantic'`——先判断这一轮是否记忆依赖型，
+>   是才检索；`"auto"` 保留为回滚档（每条都检索，等于 v1.5.9），`"off"` 关闭被动召回。**找不到编码器时
+>   `semantic` 自动降级为 `auto`**，所以模型缺失/包被裁剪的用户行为仍等于 v1.5.9；`memory_recall` 主动召回不受影响。
+> - **判定头**：冻结的 bge-small-zh-v1.5（int8 ONNX，24 MB）编码 512 维向量，接一个 **512 维
+>   逻辑回归头**（`engine/passive-trigger/head.js`，4 KB 权重随包）：`score = sigmoid(w·v + b)`，
+>   默认 `threshold=0.569`；硬指代（你还记得/上次/照旧…）仍直接触发，线索权重不再混入分数。
+>   **编码器与 ONNX 运行时随包**（`engine/passive-trigger/model/`，33.8 MB），安装后即可用。
+> - **实测（2026-11-28，插件内）**：108 题公开示例 **104/108（96.3%）** 触发；300 条日记陈述
+>   **0/300** 触发（1.5.9 是 275/300 = 91.7%）；本机真实会话 1367 轮 **23/1367 = 1.7%**（含线索层；
+>   训练头单独判定 6/1367 = 0.4%）；包内判定耗时 **13–25 ms**。
+> - **训练数据**：**5124 条样本（2381 正例）** = 合成语料 + 公开示例（PUB01，MIT）日记负例 +
+>   18/27 个公开示例事实组 ×10 权重 + 140 条真实聊天提问负例；验证集 **1372 条**，AUC **0.994**；
+>   留出的 9 个事实组在验证集上 TPR **1.000**，108 题整体 **104/108（96.3%）**。
+>   训练脚本与数据在仓库外；包内只有权重数字（`head.js`），不含任何对话文本或个人信息。
+> - **四象限召回测试（2026-11-29，2000 条合成语料，只测召回决策）**：问句+需要召回 **99.4%** 触发、
+>   问句+不需要召回 **81.6%** 跳过、无问句+需要召回 **49.8%** 触发（漏掉的多为祈使式取回，由主模型
+>   主动召回兜底）、无问句+不需要召回 **100%** 跳过；整体触发 **44.1%**（全召回为 100%）。
+> - 版本 1.5.9 → **1.6.0**（2026-11-28）。详见 §1.20 与 CHANGELOG 1.6.0。
+>
 > **v1.5.9（本版：Derpyu 唤醒提示词归档还原，修复模板/令牌被当成记忆召回）**
 >
 > - **问题**：qq-bridge 把整段「唤醒提示词」以 `source.kind="user"` 注入会话，rofm 归档时把它
@@ -1430,6 +1451,125 @@ qq-bridge 的白名单机制会让 rofm 在 QQ 渠道“工具可见但执行被
 
 ---
 
+### 1.20 v1.6.0：被动召回的小模型判定头
+
+**问题**：v1.5.9 的被动召回对**每条真实用户消息**都跑一次检索
+（`onInboxInserted` → `isRecallTrigger` 只看 `message.source.kind`，不看内容）。检索本身是
+内存里的毫秒级字面匹配，先判后搜并不会省算力；代价在**上下文**——普通问答、确认语与
+「继续」这类承接语也会把不相关的回忆块塞进系统提示词，稀释真正有用的注入。
+
+**判定语义**：新增的 `recall.trigger` 判定的是「**这一轮是不是记忆依赖型**」，
+不是「要不要调检索器」。判定是确定性的、每条真实用户消息只算一次：同一消息与同一会话状态得到同一决策，
+判定本身不写盘、不改记忆；只有内存里的门控计数（连续跳过/累计触发）会变化。
+判定由线索层、模型层与闸门组成：
+
+1. **确定性线索层**（`engine/passive-trigger/cues.js`，纯正则、微秒级）：硬指代
+   （`你还记得` / `上次` / `之前说的` / `照旧` / `老规矩` / `另一个会话` / `你说过` /
+   `想起来` 等）**直接触发**，不加载模型、不看阈值；寒暄、致谢、`继续`、元问题
+   （`你是什么模型`）标记为抑制。线索层不再向分数里加任何 z 权重——训练头已在这些
+   消息上训练过，重复计分会破坏阈值标定；闸门只消费 `force` 与训练头分数。
+2. **模型层**（`embedder.js` + `head.js`）：冻结的 bge-small-zh-v1.5（int8 ONNX，24 MB）
+   把当前用户消息编码成 512 维向量（CLS pooling + L2 归一化）；`head.js` 是随包的
+   512 维逻辑回归头（4 KB 权重 + 偏置），`score = sigmoid(w·v + b)`，默认
+   `threshold=0.569`。训练在仓库外离线完成：5124 条样本（2381 正例）= 合成语料 +
+   公开示例（PUB01，MIT）日记负例 + 18/27 个公开示例事实组 ×10 权重 + 140 条真实聊天
+   提问负例；验证集 1372 条，AUC 0.994；留出的 9 个事实组在验证集上 TPR 1.000，
+   108 题整体 104/108（96.3%）。包内只有权重数字，不含对话文本或个人信息。
+3. **闸门**（`gate.js`，纯函数）：规则按顺序：`mode='off'` → 跳过；`mode='auto'` →
+   触发（现状）；硬线索 → 触发；模型不可用/未就绪/超时 → 触发（**fail-open**）；
+   `score ≥ threshold` → 触发；连续跳过达 `maxConsecutiveSkips` → 强制触发一次（迟滞）；
+   否则跳过。触发会清零连续跳过计数，跳过会把它加一。
+
+**同步实现（关键约束）**：`agent/inbox/inserted` 是普通监听器（无 `next`，宿主不 `await`），
+而 ONNX 推理是异步的。因此编码器跑在 **worker 线程**（`embed-worker.mjs`），主线程用
+`SharedArrayBuffer + Atomics.wait` 取结果；`timeoutMs`（默认 250 ms）是硬上限，绝不能卡住
+prompt 组装。worker 常驻并 `unref()`；首次触发时后台预热，预热期间的轮次按现状触发。
+包内实测单次判定耗时 **13–25 ms**（含 worker 同步等待；`backend` 可选 `onnxruntime-node` / WASM）。
+
+**接入点与副作用边界**：接入点在 `lib/plugin.js` 的 `onInboxInserted`，位于
+`state.gateMinAlpha` 之后、`engine.recall` 之前。**跳过一轮只跳过「检索」**：消息去重、
+媒体暂存/清理、`memory_recall` 工具重置（`resetAttempts`）、QQ 非主人 α 门控、唤醒提示词清洗
+等副作用全部照常；注入块、车道状态（FAIR-DRI）与回顾态都不推进（等同「这轮检索没命中」）。
+门控计数只存在会话内存里，不落盘、不迁移。
+
+**配置**（`engine/config.js` 的 `DEFAULT_CONFIG` 与随包 `config.json` 默认值一致；
+完整说明见 §3.0.2）：
+
+| 键 | 默认 | 含义 |
+| --- | --- | --- |
+| `recall.trigger.mode` | `semantic` | `semantic`=默认，先判定再检索 / `auto`=回滚（每条真实用户消息都检索，与 v1.5.9 逐字节一致）/ `off`=关闭被动召回（`memory_recall` 仍可用） |
+| `recall.trigger.backend` | `auto` | ONNX 运行时：`auto` / `node` / `web`（排障用） |
+| `recall.trigger.threshold` | `0.569` | 训练头输出的记忆依赖概率 `[0,1]` 的阈值，越高越少触发 |
+| `recall.trigger.maxChars` | `120` | 送入编码器的用户消息截断长度 |
+| `recall.trigger.maxTokens` | `128` | 编码器 token 预算 |
+| `recall.trigger.timeoutMs` | `250` | 同步判定硬超时（毫秒）；超时=按现状触发（fail-open） |
+| `recall.trigger.maxConsecutiveSkips` | `8` | 连续跳过这么多轮后强制触发一次（迟滞），0=关闭 |
+| `recall.trigger.idleUnloadMs` | `0` | 空闲卸载编码器（0=不卸载；原生运行时时卸载可能不归还内存） |
+| `recall.trigger.modelsDir` | `''` | 空 = 默认解析顺序：包内 `model/` → `$DSH_HOME/rofm/models`（默认 `~/.dsh/rofm/models`） |
+
+**降级矩阵**（任何失败都只降级，进程内同一原因只 WARN 一次；绝不因为触发层少召回一次）：
+
+| 条件 | 行为 |
+| --- | --- |
+| `mode='auto'`（回滚） | 触发 = v1.5.9 现状；不建 worker、不读模型文件 |
+| 未找到模型（包内 `model/` 被裁剪，或 `modelsDir` 指向的目录缺文件） | 自动降级为 `auto`，行为等于 v1.5.9，只 WARN 一次 |
+| ONNX 运行时缺失 | 同上（`<modelsDir>/ort` 的 WASM 运行时与可解析的 `onnxruntime-node/web` 都没有时） |
+| 编码器未就绪 / 预热中 | 本轮按现状触发（fail-open），不等待 |
+| 单次判定超时 | 本轮按现状触发；连续 3 次超时视为 worker 损坏并降级 |
+| worker 崩溃 / 加载失败 | 进程内后续判定均 fail-open（每轮触发，等价于 `auto`），WARN 一次 |
+| 配置非法 | `engine/config.js` / `normalizeTriggerConfig` 回退默认值并产生 warning |
+
+**实测（2026-11-28，插件内，`threshold=0.569`）**：
+
+| 测试集 | 本版 | 1.5.9 |
+| --- | --- | --- |
+| 108 题公开示例 | **104/108 = 96.3%** 触发 | — |
+| 300 条日记陈述（非召回） | **0/300** 触发 | 275/300 = 91.7% |
+| 本机真实会话 1367 轮 | **23/1367 = 1.7%** 触发（含线索层） | 706/1367 = 51.6% |
+
+本机真实会话的 1.7% 是插件内（含线索层）的触发；训练头单独判定为 6/1367 = 0.4%。
+包内单次判定耗时 **13–25 ms**。阈值仍是唯一公开旋钮；有真实使用数据的机器可以继续用
+`node tools/trigger-eval.mjs --sweep` 看本机曲线。
+
+**四象限召回测试（2026-11-29，2000 条合成语料，每象限 500 条，只测「要不要召回」）**：
+语料与训练池完全不同（新人物/地点/事实/话题），只跑判定层，不涉及作答。
+
+| 象限 | 期望 | 实测 | 说明 |
+| --- | --- | --- | --- |
+| 问句 + 需要召回 | 触发 | **497/500 = 99.4%** | 硬指代与判定头共同触发 |
+| 问句 + 不需要召回 | 跳过 | **408/500 = 81.6%** | 剩余 18.4% 是知识/任务/澄清类问句被误触发 |
+| 无问句 + 需要召回 | 触发 | **249/500 = 49.8%** | 多为祈使式取回（「把上次…发我」），由主模型主动召回兜底 |
+| 无问句 + 不需要召回 | 跳过 | **500/500 = 100%** | 陈述/寒暄/确认句一条都没误触发 |
+
+整体触发率 **44.1%（881/2000）**（全召回为 100%）。默认档选 semantic 的依据就是这张表：
+**不召回场景几乎无噪声（陈述 0%、问句 18.4% 误触发），需要召回的损失集中在「没有问号也没有指代」的
+祈使句（50.2% 漏）**——后者恰好是主模型 memory_recall 最擅长补的场景。
+
+**编码器、运行时与训练头都随包**：`engine/passive-trigger/model/` 含 bge-small-zh-v1.5 int8
+ONNX（24 MB）、词表/tokenizer 配置与 `onnxruntime-web` 1.20.1 的 WASM 运行时，合计 **33.8 MB**；
+`package.json` 的 `files` 已包含它们，所以 **npm 安装完即可用，不需要下载**。包含模型后的包体积
+约 **36.5 MB**（tarball 19.16 MB）。默认解析顺序：`recall.trigger.modelsDir` 配置 → 包内
+`engine/passive-trigger/model/` → `$DSH_HOME/rofm/models`（旧版用 `node tools/fetch-model.mjs`
+装到这里的目录仍兼容，可作为回退或覆盖）。机器上能解析 `onnxruntime-node` 时自动优先使用
+（更快更省内存）。训练头 `engine/passive-trigger/head.js` 的 4 KB 权重只有数字，不含任何
+对话文本或个人信息；训练数据与脚本在仓库外。
+
+**启用与回滚**：默认 `mode='semantic'` 且包内自带编码器/运行时，安装后即可用；需要覆盖模型时
+把 `recall.trigger.modelsDir` 指向别处（或可选 `node tools/fetch-model.mjs` 到
+`$DSH_HOME/rofm/models`）并重载插件/重启 DSH。回滚：把 `mode` 改回 `"auto"`；`"off"` 关闭
+被动召回，只保留模型的主动 `memory_recall`。
+
+**评估工具**：`node tools/trigger-eval.mjs [--sweep] [--no-model] [--limit N] [--json]`
+回放 `$DSH_HOME/sessions` 里的真实会话日志，以「主模型在该轮主动调用了 `memory_recall`」
+作为失败样本，输出触发率、覆盖率、判定耗时与阈值扫描表；`--no-model` 给出只用确定性线索的下界。
+
+**未改动**：`engine/recall-index.js`（FAIR-DRI）、`memory_judge` 评分链路、`lib/recall-tool.js`
+（主动召回）全部未动。测试：新增 7 个 `test/passive-trigger-*.test.mjs`（tokenizer / cues /
+gate / policy / adapter / encoder / integration），全量 `node --test` **1454 项（1450 pass /
+4 skip / 0 fail）**；没有模型的机器上编码器相关用例会额外 skip。
+
+---
+
 ## 2. 安装
 
 ### 2.1 从本目录安装进当前 DSH profile（本地 link）
@@ -1582,6 +1722,36 @@ node engine/cli.mjs --help
   Linux/macOS 上跳过；Node 20 上 `node:zlib` 尚无 zstd 支持，相关的会话日志用例跳过。
 - Node 不在 `PATH` 时用绝对路径调用即可（Node ≥ 20）。
 
+### 2.5 语义触发（v1.6.0，默认开启，模型随包）
+
+被动召回默认 `mode='semantic'`（冻结编码器 + 训练逻辑回归头判定后再检索），**编码器、ONNX 运行时
+与训练头都随包，装完即可用**。默认解析顺序：`recall.trigger.modelsDir` → 包内
+`engine/passive-trigger/model/` → `$DSH_HOME/rofm/models`。只有显式把 `modelsDir` 指向别处、
+或包被裁剪过（例如某些打包器剔除了 `model/`）时，才会用到 `$DSH_HOME/rofm/models`；两者都
+找不到就自动降级为 `mode='auto'`（每条都检索，等于 v1.5.9）。
+
+包内 `engine/passive-trigger/model/` 合计 **33.8 MB**；包含模型后包体积约 **36.5 MB**，
+tarball **19.16 MB**。
+
+如果要换成别的编码器、或包内模型被裁剪过，仍可用下面的命令把模型装到 `$DSH_HOME/rofm/models`（可选）：
+
+```bash
+node tools/fetch-model.mjs
+```
+
+- 默认装到 `$DSH_HOME/rofm/models`（未设 `DSH_HOME` 时为 `~/.dsh/rofm/models`），
+  包含 bge-small-zh-v1.5 int8 ONNX（~24 MB）与 `onnxruntime-web` 1.20.1 的 WASM 运行时
+  （三个文件、~11 MB，放在 `<modelsDir>/ort`）；不新增任何 npm 依赖。
+- 训练头（`engine/passive-trigger/head.js`，512 维逻辑回归、4 KB 权重）随包发布，
+  不需要下载，也不含任何对话文本或个人信息；`fetch-model` 只装编码器与 ONNX 运行时。
+- 支持 `--dir <path>` 改安装目录、`--zip <file>` 离线导入、`--source modelscope` 换镜像
+  （默认 hf-mirror.com）、`--runtime none` 只装模型、`--dry-run` / `--json`。
+- 每个文件按固定 SHA-256 校验；下载先写 `.part`，重跑时用 HTTP Range 断点续传，
+  服务端不支持 Range 时会自动从头下载，不会拼接坏文件。
+- 装完后该目录作为回退/覆盖使用；`recall.trigger.mode` 默认已经是 `"semantic"`，无需再改。
+  回滚改回 `"auto"`（`"off"` 关闭被动召回、保留 `memory_recall`）；模型目录也可用
+  `recall.trigger.modelsDir` 指向别处。详见 §3.0.2 的 `recall.trigger` 与 §1.20。
+
 ---
 
 ## 3. 配置（`config.json`）
@@ -1702,6 +1872,35 @@ node engine/cli.mjs --help
 | `recall.showTags` | `true` | **v1.5.0** 回忆块渲染 `事件：… · 地点：… · 人物：… · 时间标签：…` 行；`false` 关闭 |
 | `recall.computeDates` | `true` | **v1.6.0** 可计算回忆块；**v1.5.4 起**标题为 `归档于 X（事件时间 Y）`（X=归档时间、Y=事件时间）并把时间口径规则写入 preamble/规则 section；正文相对时间注记绝对日期；engine 默认 `false`，`false` 回滚 1.5.0 逐字节渲染 |
 | `recall.highRelevance` | `{"enabled": true, "minMatches": 2, "reserveSlots": 2}` | **v1.5.5** 高相关命中保底配额：一条记忆命中 ≥`minMatches` 个不同查询关键词时，每轮最多保证 `reserveSlots` 条进入配额（先补空位，满额时替换尾部未受保护的低优先级命中）；`deterministic` 模式与分页路径不启用 |
+
+#### recall.trigger（v1.6.0 被动召回触发）
+
+`recall.trigger` 决定「这一轮要不要执行被动召回」，默认 `mode='semantic'`（择召回）。
+`auto` 是回滚档（每条都检索，与 v1.5.9 逐字节一致），`off` 关闭被动召回。`semantic` 的编码器、
+ONNX 运行时与训练头都随包（`engine/passive-trigger/model/`，33.8 MB），装完即可用；找不到模型时
+自动降级为 `auto`。`engine/config.js` 的 `DEFAULT_CONFIG` 与随包 `config.json` 的这组默认值相同；
+非法值回退默认并产生 warning。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `recall.trigger.mode` | `semantic` | `semantic`=默认，先判定再检索 / `auto`=回滚（每条真实用户消息都检索）/ `off`=关闭被动召回（`memory_recall` 仍可用） |
+| `recall.trigger.backend` | `auto` | ONNX 运行时：`auto`（优先 `onnxruntime-node`，否则 WASM）/ `node` / `web`（排障用） |
+| `recall.trigger.threshold` | `0.569` | 训练头输出的记忆依赖概率 `[0,1]` 的阈值；越高触发越少 |
+| `recall.trigger.maxChars` | `120` | 送入编码器的用户消息截断长度（16..512） |
+| `recall.trigger.maxTokens` | `128` | 编码器 token 预算（16..512） |
+| `recall.trigger.timeoutMs` | `250` | 同步判定硬超时（毫秒，10..2000）；超时=按现状触发（fail-open） |
+| `recall.trigger.maxConsecutiveSkips` | `8` | 连续跳过这么多轮后强制触发一次（0..1000，0=关闭） |
+| `recall.trigger.idleUnloadMs` | `0` | 空闲卸载编码器（0=不卸载；原生运行时时卸载可能不归还内存） |
+| `recall.trigger.modelsDir` | `''` | 空 = 默认解析顺序：包内 `model/` → `$DSH_HOME/rofm/models`；非空则优先该目录；支持 `~/` 与相对插件目录的路径 |
+
+编码器与运行时随包：`engine/passive-trigger/model/` 合计 **33.8 MB**（bge-small-zh-v1.5 int8
+ONNX、词表/tokenizer 配置与 `onnxruntime-web` 1.20.1 的 WASM 运行时），包含模型后包体积约
+**36.5 MB**（tarball **19.16 MB**），因此无需下载。默认解析顺序为
+`recall.trigger.modelsDir` → 包内 `engine/passive-trigger/model/` → `$DSH_HOME/rofm/models`；
+旧版用 `node tools/fetch-model.mjs` 装到 `$DSH_HOME/rofm/models` 的目录仍兼容，可作为回退或覆盖
+（`--dir` / `--zip` / `--runtime none` 等选项不变）。训练头
+`engine/passive-trigger/head.js`（512 维逻辑回归、4 KB 权重）随包发布，不含对话文本或个人信息。
+完整的判定语义、降级矩阵与实测数据见 §1.20。
 
 ### 3.0.3 时间辅助（`time`）、事件约束（`event`）与 v1.5.0 标签组（`location`、`person`、`timeTag`、`rules`）
 
@@ -2608,8 +2807,6 @@ node tools/selfcheck.mjs [--json] [--memory-dir <dir>] [--sessions-dir <dir>] \
 [PASS] compat autopatch — memory_judge/memory_recall/memory_image present in qq-tool-restrict.mjs; 1 patch record(s) in …/memory/.compat-state.json
 platform: win32 x64, node 24.21.0
 selfcheck: 10 passed, 2 warnings, 0 failed
-```
-
 ```
 
 > 这些 WARN 是**历史会话**里 v1.2 之前留下的多条注记（v1.2 只在新的归档发生时把它们合并，不会主动改写旧会话日志）；

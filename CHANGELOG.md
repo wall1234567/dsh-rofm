@@ -7,6 +7,88 @@ The project follows a lightweight [SemVer](https://semver.org/) scheme.
 
 （下一个版本的变更写在这里。）
 
+## [1.6.0] — 2026-11-28
+
+**被动召回升级为「小模型判定」：先判断这一轮是不是记忆依赖型，是才检索；默认行为不变。**
+主动召回（`memory_recall`）、FAIR-DRI（`engine/recall-index.js`）、评分链路（`memory_judge`）
+与归档逻辑**全部未改动**。
+
+- **问题**：v1.5.9 的被动召回对**每条真实用户消息**都跑一次检索（`onInboxInserted` →
+  `isRecallTrigger` 只看 `message.source.kind`，不看内容）。检索本身是毫秒级字面匹配，
+  代价在**上下文**：普通问答、陈述、承接语也会把不相关的回忆块塞进系统提示词。
+- **方案（新目录 `engine/passive-trigger/`，只依赖 node 内置模块）**：两层——
+  1. **确定性线索层**（`cues.js`，纯正则、微秒级）：硬指代（`你还记得` / `上次` /
+     `之前说的` / `照旧` / `老规矩` / `另一个会话` / `你说过` / `想起来` …）**直接触发**，
+     不加载模型、不看阈值；寒暄/致谢/元问题标记为抑制。
+  2. **训练过的判定头**（`head.js` + `embedder.js`）：冻结的 bge-small-zh-v1.5（int8 ONNX，
+     24 MB）把消息编码成 512 维向量（CLS pooling + L2 归一化），再接一个 512 维逻辑回归
+     （权重 4 KB，随包发布）。`score = sigmoid(w·v + b)`，`threshold = 0.569`。
+     头是离线训练的：5124 条训练样本（2381 正例）＝ 合成语料（含世界知识/任务类问句
+     负例）+ 公开示例日记负例 + 18/27 个公开示例事实组（×10 权重）+ 140 条真实聊天
+     提问负例；验证集 1372 条 AUC **0.994**，公开示例 108 题触发 **104/108（96.3%）**。
+     训练脚本与数据在仓库外，包里只有权重数字，不含任何对话文本。
+  3. **闸门**（`gate.js`，纯函数）：`mode=off` → 跳过；`mode=auto` → 触发（现状）；
+     硬线索 → 触发；模型不可用/未就绪/超时 → 触发（**fail-open**）；`score ≥ threshold` →
+     触发；连续跳过达 `maxConsecutiveSkips` → 强制触发（迟滞）；否则跳过。
+- **为什么不是「原型最大余弦」**：同样的 24 MB 编码器加两批手写原型句，在 300 条
+  **不需要召回**的自然陈述上误触发 **91.3%**（编码器分不清「提到过去」和「问过去」）；
+  换成训练头后同一集合 **0%**。Qwen3-0.6B 也试过（见下），零样本恒定输出「要」，不可用。
+- **同步实现（关键约束）**：`agent/inbox/inserted` 是普通监听器（无 `next`，宿主不 await），
+  而 ONNX 推理是异步的。因此编码器跑在 **worker 线程**（`embed-worker.mjs`），主线程用
+  `SharedArrayBuffer + Atomics.wait` 取结果，`timeoutMs`（默认 250 ms）是硬上限——绝不能
+  卡住 prompt 组装。包内实测判定耗时 **13–24 ms**（WASM，单线程）。
+- **接入点**：`lib/plugin.js` 的 `onInboxInserted`，位置在 `state.gateMinAlpha` 之后、
+  `engine.recall` 之前。**跳过一轮只跳过检索**：消息去重、媒体暂存/清理、`memory_recall`
+  工具重置（`resetAttempts`）、QQ 非主人 α 门控、唤醒提示词清洗、`stageIncomingMedia` /
+  `maybeCleanupStaging` 全部照常执行；注入块、车道状态与回顾态不推进。
+- **默认值改为择召回**：`mode` 默认 `'semantic'`（先判定再检索）；`'auto'` 保留为回滚档，
+  逐字节等于 v1.5.9。**未安装编码器时 `semantic` 自动降级为 `auto`**，所以没装模型的用户行为不变。
+  任何失败（模型缺失 / 运行时缺失 / worker 崩溃 / 超时 / 配置非法）一律降级为 `auto`，
+  进程内只 WARN 一次，绝不因为触发层少召回一次。
+- **配置**：新增 `recall.trigger`（`mode`/`backend`/`threshold`/`maxChars`/`maxTokens`/
+  `timeoutMs`/`maxConsecutiveSkips`/`idleUnloadMs`/`modelsDir`）。`DEFAULT_CONFIG` +
+  随包 `config.json` 同步；非法值回退默认并产生 warning；
+  `test/passive-trigger-policy.test.mjs` 断言两者逐字段相同。
+- **编码器随包**：v1.6.0 起 `engine/passive-trigger/model/` 直接携带编码器（bge-small-zh-v1.5
+  int8，24 MB）、词表与 `onnxruntime-web` 1.20.1 的三个 WASM 运行时文件（~11 MB），`files` 已包含；
+  **npm 安装完即可用，用户不需要再下载模型**。解析顺序：`modelsDir` 配置 → 包内 `model/` →
+  `$DSH_HOME/rofm/models`（`tools/fetch-model.mjs` 装的目录，仍兼容，可作覆盖）。包体积因此从
+  ~2.7 MB 增至 ~36 MB（其中模型 33.8 MB）。
+  modelscope.cn）下载固定版本的编码器与 ONNX WASM 运行时到 `$DSH_HOME/rofm/models`，
+  逐字节校验 SHA-256、支持断点续传与 `--zip` 离线导入。**判定头在包内**（4 KB 权重），
+  编码器权重永不进 npm 包。
+- **可观测**：`semantic` 生效时 INFO 一行（backend/维度/预热耗时），每次跳过 DEBUG 一行
+  （`passive trigger: skip (<reason>) score=…`），降级 WARN 一行且只一次。
+- **评估工具**：`tools/trigger-eval.mjs` 回放 `$DSH_HOME/sessions` 的真实会话日志，
+  以「主模型在该轮主动调用了 `memory_recall`」为失败样本，输出触发率/覆盖率/耗时，
+  `--sweep` 给阈值扫描，`--no-model` 给纯线索下界。
+- **实测（2026-11-28，同一台机器，插件内触发层）**：
+
+  | 测试集 | 1.5.9（每条都检索） | 1.6.0（训练头） |
+  | --- | --- | --- |
+  | 108 题公开示例（全部需要记忆） | 108/108 | **104/108（96.3%）** |
+  | 300 条日记陈述（全部不需要） | 275/300（91.7%） | **0/300（0%）** |
+  | 本机真实会话 1367 轮 | 706/1367（51.6%） | **23/1367（1.7%）** |
+
+  真实会话的 1.7% 是插件内（含线索层）的结果，训练头单独判定只有 0.4%；本机会话以
+  开发任务为主，不是闲聊语料。4 个已知失败样本中训练头保留 3 个（第 4 个是「继续」，
+  被线索层刻意抑制，那一轮主模型自己调用了 `memory_recall` 兜底）。
+- **拒绝的路线（记录备查）**：Qwen3-0.6B（q4f16 / int8 两个公开 ONNX 构建）在同一个
+  提示词下**恒定输出「要」**（6/6 冒烟、108/108、300/300、200/200），零样本无法承担判定；
+  只有 `logit(要)−logit(不)` 的 margin 有信号（exam108 vs diary300 AUC 0.84）。
+  魔改也只能压体积：词表裁剪 543→297 MB（输出逐字节相同），int8 动态量化对该图是空操作
+  （全是 `MatMulNBits` + 融合算子），延迟仍 226–378 ms、RSS 673–1884 MB。
+- **四象限召回测试（2026-11-29，2000 条合成语料，每象限 500 条，只测召回决策）**：
+  语料与训练池完全分离（新人物/地点/事实/话题）。问句+需要召回 **99.4%** 触发；问句+不需要召回
+  **81.6%** 跳过（18.4% 误触发）；无问句+需要召回 **49.8%** 触发（漏掉的主要是「没有问号也没有
+  指代」的祈使式取回，由主模型的主动召回兜底）；无问句+不需要召回 **100%** 跳过。整体触发
+  **44.1%**。**这是把默认值从 auto 改为 semantic 的依据**：减负目标（不召回场景）几乎零噪声，
+  召回损失落在可被主动召回补上的祈使句上。
+- **回滚**：`recall.trigger.mode` 改回 `"auto"`（默认）。`"off"` = 关闭被动召回。
+- **测试**：新增 `test/passive-trigger-{tokenizer,cues,gate,policy,adapter,encoder,integration}.test.mjs`；
+  全量 `node --test` 通过（编码器相关用例在没有模型的机器上 skip）：
+  `tools/selfcheck.mjs` / `tools/privacy-check.mjs` 通过。
+
 ## [1.5.9] — 2026-11-15
 
 **Derpyu 唤醒提示词归档还原：模板/角色卡/会话令牌不再被当成记忆归档与召回。**

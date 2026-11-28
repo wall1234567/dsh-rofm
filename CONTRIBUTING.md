@@ -41,6 +41,9 @@ npm run check                          # 测试 + 模拟 + selfcheck + CLI help 
   - **junction 用例**（`compat-autopatch.test.mjs`）：当前用户/平台创建不了 junction 或目录符号
     链接时 skip（POSIX 上 `symlinkSync(..., 'junction')` 退化为普通 symlink，通常仍会执行）；
   - **zstd 会话日志用例**：`node:zlib` 的 zstd 支持需要 Node ≥ 22.15，Node 20 上相关用例 skip。
+  - **语义触发编码器用例**（`test/passive-trigger-*.test.mjs` 里带模型的那几个）：没有模型目录时
+    skip。先跑 `node tools/fetch-model.mjs`（默认装到 `$DSH_HOME/rofm/models`，含 ONNX WASM 运行时；
+    权重不进 npm 包），或用 `ROFM_TRIGGER_MODELS=<dir>` 指向已有模型目录，即可真实执行。
 - **macOS 文件系统默认大小写不敏感**：新增文件/import 路径要注意**大小写精确**。CI 的
   `test/portability.test.mjs` 会做 case-exact import 检查（Windows/macOS 本机可能“碰巧能过”，
   Linux 上才会暴露）。
@@ -56,6 +59,11 @@ npm run check                          # 测试 + 模拟 + selfcheck + CLI help 
   `docs/VERIFICATION.md`（或新增验证记录）；
 - 崩溃/错误路径必须是可恢复的：坏配置不致命、坏索引可重建、写盘失败不破坏对话；
 - 新行为要有测试：引擎/CLI 测试放 `test/`，DSH 适配层测试放 `test-adapter/`；
+- **被动召回触发层（`engine/passive-trigger/`）的铁律**：`recall.trigger.mode='auto'`（默认）必须与
+  旧行为逐字节一致，且任何新失败路径（模型缺失、运行时缺失、worker 崩溃、超时、配置非法）都要
+  **降级为 `auto`**，绝不能让一次召回凭空消失；跳过一轮只跳过检索，消息去重/媒体暂存/`memory_recall`
+  重置/QQ α 门控/唤醒清洗等副作用必须照常。改动前后各跑一次
+  `node tools/trigger-eval.mjs --sweep` 并附上触发率/覆盖率；
 - 提交前跑一遍全部测试，并确认 `git status` 干净。
 
 ## 提交 PR

@@ -274,6 +274,32 @@ export const DEFAULT_CONFIG = {
       // when a "你说过…" question is detected (0 = channel shares the normal quota).
       reserveSlots: 2,
     },
+    // --- v1.6.0 passive-recall trigger --------------------------------------
+    // The automatic (passive) recall used to run on every real user message.
+    // `recall.trigger.mode='semantic'` first asks a 25 MB Chinese sentence
+    // encoder (bge-small-zh-v1.5, int8 ONNX, downloaded outside the package by
+    // `tools/fetch-model.mjs`) whether the round is likely to need archived
+    // memory, and only then runs the same recall. `'auto'` — the default, and
+    // the rollback — is byte-for-byte the pre-1.6 behaviour; `'off'` disables the
+    // automatic path entirely (the model's own `memory_recall` tool still works).
+    //
+    // Any failure (missing model, missing ONNX runtime, worker crash, timeout)
+    // degrades to `'auto'` with one WARN: the trigger must never be the reason a
+    // user loses a memory lookup. `threshold` is the only tuning knob that
+    // matters (score in [0,1], higher = more selective); `backend` and
+    // `idleUnloadMs` are for troubleshooting. Overrides `extraNeed`/`extraNoNeed`
+    // append example sentences (≤ 24 each) to the two prototype banks.
+    trigger: {
+      mode: 'semantic',
+      backend: 'auto',
+      threshold: 0.569,
+      maxChars: 120,
+      maxTokens: 128,
+      timeoutMs: 250,
+      maxConsecutiveSkips: 8,
+      idleUnloadMs: 0,
+      modelsDir: '',
+    },
     // Render the folder's tags (event/location/person/time tags) inside the
     // injected recall block; old folders without tags render exactly as before.
     showTags: true,
@@ -852,6 +878,24 @@ export function validateConfig(input) {
     hr.enabled = booleanField(warnings, 'recall.highRelevance.enabled', hr.enabled, hrDefaults.enabled)
     hr.minMatches = numberField(warnings, 'recall.highRelevance.minMatches', hr.minMatches, hrDefaults.minMatches, { min: 1, max: 16, integer: true })
     hr.reserveSlots = numberField(warnings, 'recall.highRelevance.reserveSlots', hr.reserveSlots, hrDefaults.reserveSlots, { min: 0, max: 8, integer: true })
+  }
+  // --- v1.6.0 passive-recall trigger --------------------------------------
+  const trg = rec.trigger
+  const trgDefaults = DEFAULT_CONFIG.recall.trigger
+  if (!isPlainObject(trg)) {
+    if (trg !== undefined) warnings.push('recall.trigger: expected an object; using defaults')
+    rec.trigger = cloneConfig(trgDefaults)
+  } else {
+    trg.mode = enumField(warnings, 'recall.trigger.mode', trg.mode, ['auto', 'semantic', 'off'], trgDefaults.mode)
+    trg.backend = enumField(warnings, 'recall.trigger.backend', trg.backend, ['auto', 'node', 'web'], trgDefaults.backend)
+    trg.threshold = numberField(warnings, 'recall.trigger.threshold', trg.threshold, trgDefaults.threshold, { min: 0, max: 1 })
+    trg.maxChars = numberField(warnings, 'recall.trigger.maxChars', trg.maxChars, trgDefaults.maxChars, { min: 16, max: 512, integer: true })
+    trg.maxTokens = numberField(warnings, 'recall.trigger.maxTokens', trg.maxTokens, trgDefaults.maxTokens, { min: 16, max: 512, integer: true })
+    trg.timeoutMs = numberField(warnings, 'recall.trigger.timeoutMs', trg.timeoutMs, trgDefaults.timeoutMs, { min: 10, max: 2000, integer: true })
+
+    trg.maxConsecutiveSkips = numberField(warnings, 'recall.trigger.maxConsecutiveSkips', trg.maxConsecutiveSkips, trgDefaults.maxConsecutiveSkips, { min: 0, max: 1000, integer: true })
+    trg.idleUnloadMs = numberField(warnings, 'recall.trigger.idleUnloadMs', trg.idleUnloadMs, trgDefaults.idleUnloadMs, { min: 0, max: 3600000, integer: true })
+    trg.modelsDir = typeof trg.modelsDir === 'string' ? trg.modelsDir.trim() : ''
   }
   rec.showTags = booleanField(warnings, 'recall.showTags', rec.showTags, DEFAULT_CONFIG.recall.showTags)
   rec.computeDates = booleanField(warnings, 'recall.computeDates', rec.computeDates, DEFAULT_CONFIG.recall.computeDates)

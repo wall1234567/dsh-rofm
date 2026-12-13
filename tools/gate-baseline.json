@@ -1,7 +1,7 @@
 {
-  "version": "1.5.9",
-  "updatedFor": "dsh-rofm 1.6.0 (passive-recall trigger) release gate",
-  "minFullSuiteTests": 1454,
+  "version": "1.6.2",
+  "updatedFor": "dsh-rofm 1.6.2 (memory ids + proactive re-scoring) release gate",
+  "minFullSuiteTests": 1456,
   "maxFullSuiteSkipped": 4,
   "minE2eAdapterTests": 12,
   "maxE2eAdapterSkipped": 0,

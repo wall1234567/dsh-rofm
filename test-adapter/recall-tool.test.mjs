@@ -1727,7 +1727,7 @@ test('v1.5.4: memory_recall heading labels archive time and event time under com
   // in parentheses — never a bare archive date that the model could copy.
   assert.match(
     text,
-    /### 回忆 1 · α=0\.70 · β=\+3\.0 · 第1代 · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-15 周三） · 关键词：docker/,
+    /### 回忆 1 · id=mem-[0-9A-Za-z-]+ · α=0\.70 · β=\+3\.0 · 第1代 · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-15 周三） · 关键词：docker/,
     text,
   )
   assert.ok(!text.includes('· 2026-04-19 21:10'), 'no bare archive date heading')

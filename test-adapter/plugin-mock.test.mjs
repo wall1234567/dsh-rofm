@@ -917,7 +917,7 @@ test('v1.5.4: context.json stores each message time; recall title labels archive
     const block = recallText(capture, session)
     assert.ok(block.includes('记忆回忆'), block.slice(0, 120))
     // Title: archive time explicitly labelled, event time in the parentheses.
-    assert.match(block, /### 回忆 1 · 归档于 \d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2}（事件时间 2026-04-15 周三）/, block.slice(0, 400))
+    assert.match(block, /### 回忆 1 · id=mem-[0-9A-Za-z-]+ · 归档于 \d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2}（事件时间 2026-04-15 周三）/, block.slice(0, 400))
     assert.ok(!block.includes('（事件时间 2026-11'), 'the archive date is never rendered as the event date')
     // Relative phrases are annotated from each message's own event time (04-15
     // -> 昨天 = 04-14), not from the archive date.

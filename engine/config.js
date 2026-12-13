@@ -303,6 +303,11 @@ export const DEFAULT_CONFIG = {
     // Render the folder's tags (event/location/person/time tags) inside the
     // injected recall block; old folders without tags render exactly as before.
     showTags: true,
+    // v1.6.2: render each recalled memory's folder id in the block/tool heading
+    // (`id=mem-…`), so the answering model can re-score any memory through
+    // `memory_judge` — including high-α memories that the re-archive pass never
+    // marks as `rescorePending`. `false` = pre-1.6.2 heading (rollback).
+    showIds: true,
     // v1.6.0: render every recalled memory in a "computable" form — absolute
     // dates with weekday and relative time phrases in the archived text get an
     // inline absolute date computed from that memory's own anchor
@@ -898,6 +903,7 @@ export function validateConfig(input) {
     trg.modelsDir = typeof trg.modelsDir === 'string' ? trg.modelsDir.trim() : ''
   }
   rec.showTags = booleanField(warnings, 'recall.showTags', rec.showTags, DEFAULT_CONFIG.recall.showTags)
+  rec.showIds = booleanField(warnings, 'recall.showIds', rec.showIds, DEFAULT_CONFIG.recall.showIds)
   rec.computeDates = booleanField(warnings, 'recall.computeDates', rec.computeDates, DEFAULT_CONFIG.recall.computeDates)
 
   // --- time (v1.4.0) ------------------------------------------------------

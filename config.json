@@ -200,6 +200,7 @@
       "modelsDir": ""
     },
     "showTags": true,
+    "showIds": true,
     "computeDates": true,
     "applyToSubagents": false,
     "applyToMainSessions": true,

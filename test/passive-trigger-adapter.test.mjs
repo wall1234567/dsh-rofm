@@ -108,6 +108,26 @@ test('adapter: a missing model fails open (recall still runs) with one warning',
   plugin.disposePassiveTrigger()
 })
 
+test('adapter: a skipped round clears the empty-recall hint state', () => {
+  // A previous round ran a recall that found nothing, so the system prompt
+  // carried EMPTY_RECALL_HINT. The next round is skipped by the trigger: no
+  // retrieval happens, so the hint must not survive (it would claim "this turn
+  // found nothing" when nothing was even tried).
+  const { plugin } = makePlugin(OFF)
+  const cfg = plugin.currentConfig()
+  const session = { id: 'webui:skip-hint' }
+  const state = plugin.sessionState(session)
+  state.lastRecallEmpty = true
+  state.additions = []
+  state.text = ''
+  assert.ok(plugin.recallSectionText({ agent: { session } }).includes('本次未自动回忆到相关记忆'))
+
+  assert.equal(plugin.skipPassiveRecall(session, cfg, state, '今天有点累'), true)
+  assert.equal(state.lastRecallEmpty, false, 'a skipped round clears the empty-recall flag')
+  assert.equal(plugin.recallSectionText({ agent: { session } }), '', 'no hint for a round that never recalled')
+  plugin.disposePassiveTrigger()
+})
+
 test('adapter: a broken trigger instance never breaks the turn', () => {
   const { plugin } = makePlugin(AUTO)
   const cfg = plugin.currentConfig()

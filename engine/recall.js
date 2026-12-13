@@ -926,6 +926,11 @@ export function renderTagLine(meta) {
  * contract; the packaged product config turns it on, the engine default keeps it
  * off).
  *
+ * v1.6.2: every entry title also carries its folder id (`id=mem-…`) when
+ * `recall.showIds` is not `false`, so the answering model can name the memory
+ * in `memory_judge` and re-score α/β proactively — including high-α memories
+ * that the re-archive pass never marks `rescorePending`.
+ *
  * @param {ReturnType<typeof recall>['additions']} additions
  * @param {object} [cfg]
  * @returns {string}
@@ -934,6 +939,7 @@ export function buildRecallBlock(additions, cfg) {
   const list = Array.isArray(additions) ? additions : []
   if (!list.length) return ''
   const computeDates = computeDatesEnabled(cfg)
+  const showIds = !cfg || !cfg.recall || cfg.recall.showIds !== false
   // Same zone the archive-time parser uses, so a relative-time window that
   // starts at local midnight never renders as the previous/next day.
   const timeZone = computeDates ? readTimeTagConfig(cfg).timezone : ''
@@ -950,6 +956,13 @@ export function buildRecallBlock(additions, cfg) {
     const created = Number.isFinite(Number(meta.createdAt)) ? Number(meta.createdAt) : Number(addition && addition.createdAt)
     const messages = addition && Array.isArray(addition.messages) ? addition.messages : []
     const keywordText = keywords.length ? ` · 关键词：${keywords.join('、')}` : ''
+    const id =
+      typeof (addition && addition.id) === 'string' && addition.id.length > 0
+        ? addition.id
+        : typeof meta.id === 'string' && meta.id.length > 0
+          ? meta.id
+          : ''
+    const idText = showIds && id.length > 0 ? ` · id=${id}` : ''
     let timeText
     if (computeDates) {
       const archiveText = formatDateTimeWithWeekday(created, timeZone)
@@ -958,7 +971,7 @@ export function buildRecallBlock(additions, cfg) {
     } else {
       timeText = formatDateTime(created)
     }
-    lines.push(`### 回忆 ${index + 1} · ${timeText} · α=${alpha.toFixed(2)} · β=${formatBeta(beta)} · 第${generation}代${keywordText}`)
+    lines.push(`### 回忆 ${index + 1}${idText} · ${timeText} · α=${alpha.toFixed(2)} · β=${formatBeta(beta)} · 第${generation}代${keywordText}`)
     // v1.5.0: folder tags let the answering model apply the event/location/person
     // rules ("two memories without a shared event tag are not the same event").
     // Old folders without tags render exactly as before.

@@ -465,14 +465,14 @@ test('v1.5.4 memory-rules: dates cite the event time, the title is the archive t
 // v1.5.6: memory-related questions need at least one active recall
 // ---------------------------------------------------------------------------
 
-test('v1.5.6 memory-rules: a memory-related question unresolved by auto recall needs one memory_recall', () => {
+test('v1.5.6 memory-rules: a memory-related turn unresolved by auto recall needs one memory_recall', () => {
   withTempDir((dir) => {
     const { session, capture } = startPlugin(path.join(dir, 'memory'))
     const text = sectionText(capture, RULES_SECTION, session)
-    const rule = text.split('\n').find((line) => line.startsWith('- 记忆相关问题（v1.5.6）：')) || ''
-    assert.ok(rule.length > 0, `the v1.5.6 memory-question rule is present:\n${text}`)
+    const rule = text.split('\n').find((line) => line.startsWith('- 记忆相关对话（v1.5.6）：')) || ''
+    assert.ok(rule.length > 0, `the v1.5.6 memory-conversation rule is present:\n${text}`)
     for (const needle of [
-      '只要当前问题需要依赖记忆',
+      '只要当前对话需要依赖记忆',
       '自动召回没有直接解决它',
       '至少进行一次主动召回（memory_recall）',
     ]) {
@@ -485,7 +485,7 @@ test('v1.5.6 memory-rules: a memory-related question unresolved by auto recall n
     }
     // Placement: right after the v1.6.0 active-recall rule, before the full-page
     // retry rule; the doc order stays stable top-down.
-    const order = ['主动召回', '记忆相关问题（v1.5.6）', '满额重试', '人物称呼', '时间引用']
+    const order = ['主动召回', '记忆相关对话（v1.5.6）', '满额重试', '人物称呼', '时间引用']
     let previous = -1
     for (const needle of order) {
       const index = text.indexOf(needle)

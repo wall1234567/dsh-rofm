@@ -115,13 +115,18 @@ test('memory_judge: alpha parameter carries the preference rule; other parameter
   assert.ok(props.alpha.description.includes('长期偏好'))
   assert.ok(props.alpha.description.includes('较高值'))
   assert.ok(props.alpha.description.includes('省略表示不修改'))
-  // beta / keywords / keep / reason / id descriptions are untouched.
+  // beta / keywords / keep / reason descriptions are untouched.
   assert.equal(props.beta.description, '信赖度 -10~10；省略表示不修改')
   assert.ok(props.keywords.description.includes('3~16 个关键词；待评分新记忆必填，复核已有记忆可省略'))
   assert.ok(props.keywords.description.includes('类别词'), 'v1.4.1 category-word rule is model-visible')
   assert.equal(props.keep.description, 'true 表示保持现有 α/β 不变（复核时无需修改可用）')
   assert.equal(props.reason.description, '一句话理由（可选）')
-  assert.equal(props.id.description, '记忆文件夹 id，例如 mem-20261025T071640Z-0001')
+  // v1.6.2: the id parameter explains where the id comes from and that any
+  // scored memory (high α included) may be re-scored proactively.
+  assert.ok(props.id.description.includes('记忆文件夹 id（回忆块标题或 memory_recall 结果里的 `id=mem-…`）'))
+  assert.ok(props.id.description.includes('mem-20261025T071640Z-0001'))
+  assert.ok(props.id.description.includes('任意已评分记忆都可以用 id 主动复核改分'))
+  assert.ok(props.id.description.includes('高 α 记忆也一样'))
 })
 
 // ---------------------------------------------------------------------------

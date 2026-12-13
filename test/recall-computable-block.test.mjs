@@ -170,18 +170,20 @@ function snapshotAdditions() {
 /**
  * Static v1.5.0 snapshot of the renderer (captured before the v1.6.0 change).
  * Do not regenerate it from `buildRecallBlock()`: that would defeat the purpose.
+ * v1.6.2: the entry title carries the folder id (`id=mem-…`) unless
+ * `recall.showIds:false`; the rest of the block is unchanged.
  */
 const V150_SNAPSHOT = [
   '## 记忆回忆（按创建时间从早到晚）',
   '',
   RECALL_BLOCK_PREAMBLE,
   '',
-  '### 回忆 1 · 2026-04-19 21:10 · α=0.92 · β=+3.0 · 第1代 · 关键词：部署、docker',
+  '### 回忆 1 · id=mem-1 · 2026-04-19 21:10 · α=0.92 · β=+3.0 · 第1代 · 关键词：部署、docker',
   '事件：上线 · 地点：机房 · 人物：小明 · 时间标签：昨天',
   'user: 明天上线，记得检查端口。',
   'assistant: 好的，收到。',
   '',
-  '### 回忆 2 · 2026-04-20 09:05 · α=0.30 · β=-2.5 · 第2代',
+  '### 回忆 2 · id=mem-2 · 2026-04-20 09:05 · α=0.30 · β=-2.5 · 第2代',
   'tool: HTTP/1.1 200 OK',
 ].join('\n') + '\n'
 
@@ -207,7 +209,7 @@ test('computeDates: the packaged config.json turns the computable form on', () =
   assert.equal(shipped.recall.computeDates, true, 'the packaged product config enables absolute dates')
   assert.equal(shipped.time.timezone, 'Asia/Shanghai')
   const block = buildRecallBlock([richAddition()], shipped)
-  assert.ok(block.includes('### 回忆 1 · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日）'), block)
+  assert.ok(block.includes('### 回忆 1 · id=mem-a · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日）'), block)
   assert.ok(block.includes('user: 明天(2026-05-28)上线'))
 })
 
@@ -251,7 +253,7 @@ const RICH_SNAPSHOT = [
   RECALL_BLOCK_PREAMBLE,
   RECALL_BLOCK_TIME_RULE,
   '',
-  '### 回忆 1 · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日） · α=0.92 · β=+3.0 · 第1代 · 关键词：部署、docker',
+  '### 回忆 1 · id=mem-a · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日） · α=0.92 · β=+3.0 · 第1代 · 关键词：部署、docker',
   '事件：上线 · 地点：机房 · 人物：小明 · 时间标签：昨天',
   'user: 明天(2026-05-28)上线，记得检查端口。',
   'assistant: 本周(2026-04-13~2026-04-19)要复盘。',
@@ -268,7 +270,7 @@ test('computeDates=true: title labels archive time and event time; per-message a
   // The v1.5.4 title separates the two calibers explicitly.
   assert.match(
     firstTitle(block),
-    /^### 回忆 1 · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日） · α=/,
+    /^### 回忆 1 · id=mem-a · 归档于 2026-04-19 周日 21:10（事件时间 2026-04-19 周日） · α=/,
     'title = archive time (labelled) + event time in parentheses',
   )
   // The old standalone event-time row must not come back (it would duplicate Y).
@@ -403,7 +405,7 @@ test('computeDates=true: one title per memory, tag rows follow it, no event-time
   assert.equal(lines.filter((line) => line.startsWith('事件时间：')).length, 0, 'v1.5.4 moved the event time into the title')
   // The second folder (no meta event fields) still has its own title, whose
   // event time comes from its messages (both share richAddition()'s messages).
-  assert.ok(lines.some((line) => line.startsWith('### 回忆 2 · 归档于 ')), block)
+  assert.ok(lines.some((line) => line.startsWith('### 回忆 2 · id=mem-b · 归档于 ')), block)
   assert.ok(lines.filter((line) => line.startsWith('### 回忆 ')).length === 2)
 })
 

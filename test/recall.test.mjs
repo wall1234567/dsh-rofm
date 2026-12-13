@@ -419,7 +419,7 @@ test('recall: buildRecallBlock renders the documented block', () => {
   const block = buildRecallBlock(result.additions, cfg)
   assert.match(block, /^## 记忆回忆（按创建时间从早到晚）/)
   assert.ok(block.includes(RECALL_BLOCK_PREAMBLE), 'the documented preamble must be rendered verbatim')
-  assert.match(block, /### 回忆 1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · α=0\.50 · β=0\.0 · 第1代 · 关键词：部署、docker/)
+  assert.match(block, /### 回忆 1 · id=mem-[0-9A-Za-z-]+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · α=0\.50 · β=0\.0 · 第1代 · 关键词：部署、docker/)
   assert.match(block, /user: /)
   assert.match(block, /assistant: /)
   assert.equal(buildRecallBlock([], cfg), '')

@@ -29,6 +29,7 @@ import {
   bumpVersion,
   evaluateResumeVersionIntegrity,
   extractChangelogSection,
+  extractNpmToken,
   extractOtpUrls,
   fetchArgs,
   formatVersion,
@@ -264,6 +265,26 @@ test('release: extractOtpUrls only accepts https auth/done URL pairs', () => {
   assert.equal(extractOtpUrls({ authUrl: 'https://a' }), null)
   assert.equal(extractOtpUrls(null), null)
   assert.equal(extractOtpUrls('https://a'), null)
+})
+
+test('release: extractNpmToken reads the npmrc token (npm 12 config-get workaround)', () => {
+  assert.equal(extractNpmToken('//registry.npmjs.org/:_authToken=npm_abc123\n'), 'npm_abc123')
+  assert.equal(
+    extractNpmToken('# comment\nregistry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken="npm_quoted"\n'),
+    'npm_quoted',
+  )
+  // Legacy `_auth` = base64("username:token"); npm exposes the synthetic
+  // `x-access-token` identity, so that entry must still yield the token.
+  const legacy = Buffer.from('x-access-token:legacy-token', 'utf8').toString('base64')
+  assert.equal(extractNpmToken('_auth=' + legacy + '\n'), 'legacy-token')
+  // The scoped token line wins over a stale legacy entry.
+  assert.equal(extractNpmToken('_auth=' + legacy + '\n//registry.npmjs.org/:_authToken=scoped\n'), 'scoped')
+  // Other registries and empty values are ignored.
+  assert.equal(extractNpmToken('//registry.example.com/:_authToken=nope\n'), null)
+  assert.equal(extractNpmToken('//registry.npmjs.org/:_authToken=\n'), null)
+  assert.equal(extractNpmToken('_auth=\n'), null)
+  assert.equal(extractNpmToken(''), null)
+  assert.equal(extractNpmToken(null), null)
 })
 
 test('release: package.json wires the release tool and ships the tools directory', () => {

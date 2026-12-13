@@ -635,9 +635,64 @@ async function npmViewVersion(npm, spec) {
   return lines[lines.length - 1].replace(/^['"]|['"]$/g, '')
 }
 
-/** Read the npm auth token from environment or npm config (never logged). */
+/**
+ * Pull the registry token out of an npmrc body (pure; exported for tests).
+ *
+ * npm 12's `npm config get //registry.npmjs.org/:_authToken` can return an empty
+ * value even though npm itself authenticates with that token (observed on
+ * Windows/npm 12.2.1: `npm whoami` succeeds while the config read is empty).
+ * The 2FA OTP poll then runs unauthenticated and the done-url answers 403, so
+ * the user npmrc is read directly first. The scoped token line wins over the
+ * legacy `_auth` entry (base64 `username:token`; the synthetic
+ * `x-access-token` identity some npm flows show in the account picker).
+ *
+ * @param {string} text npmrc content
+ * @returns {string|null}
+ */
+export function extractNpmToken(text) {
+  if (typeof text !== 'string' || text.length === 0) return null
+  let legacy = null
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line.length === 0 || line.startsWith('#') || line.startsWith(';')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, '')
+    if (value.length === 0) continue
+    if (key === '//registry.npmjs.org/:_authToken' || /^\/\/[^/]*npmjs\.org\/:_authToken$/.test(key)) return value
+    if (key === '_auth') legacy = value
+  }
+  if (legacy) {
+    try {
+      const decoded = Buffer.from(legacy, 'base64').toString('utf8')
+      const sep = decoded.indexOf(':')
+      if (sep > 0 && decoded.length > sep + 1) return decoded.slice(sep + 1)
+    } catch (error) {}
+  }
+  return null
+}
+
+/** Token from the user npmrc (`NPM_CONFIG_USERCONFIG` wins over `~/.npmrc`). */
+function readTokenFromNpmrc() {
+  const candidates = []
+  const configured = process.env.NPM_CONFIG_USERCONFIG || process.env.npm_config_userconfig
+  if (configured) candidates.push(configured)
+  candidates.push(path.join(os.homedir(), '.npmrc'))
+  for (const file of candidates) {
+    try {
+      const token = extractNpmToken(fs.readFileSync(file, 'utf8'))
+      if (token) return token
+    } catch (error) {}
+  }
+  return null
+}
+
+/** Read the npm auth token from environment, the user npmrc or npm config (never logged). */
 async function readNpmToken(npm) {
   if (process.env.NPM_TOKEN) return process.env.NPM_TOKEN.trim()
+  const fromNpmrc = readTokenFromNpmrc()
+  if (fromNpmrc) return fromNpmrc
   for (const key of NPM_TOKEN_CONFIG_KEYS) {
     const result = await runNpm(npm, ['config', 'get', key])
     if (result.code !== 0) continue

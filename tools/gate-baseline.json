@@ -1,7 +1,7 @@
 {
   "version": "1.6.2",
-  "updatedFor": "dsh-rofm 1.6.2 (memory ids + proactive re-scoring) release gate",
-  "minFullSuiteTests": 1456,
+  "updatedFor": "dsh-rofm 1.6.2 + release-tool npm token fix (unreleased) release gate",
+  "minFullSuiteTests": 1457,
   "maxFullSuiteSkipped": 4,
   "minE2eAdapterTests": 12,
   "maxE2eAdapterSkipped": 0,

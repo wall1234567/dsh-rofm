@@ -5,7 +5,13 @@ The project follows a lightweight [SemVer](https://semver.org/) scheme.
 
 ## [Unreleased]
 
-（下一个版本的变更写在这里。）
+- **发布工具修复 npm 12 的 2FA 轮询（403）**：`npm config get //registry.npmjs.org/:_authToken`
+  在 npm 12.2.1 / Windows 上会返回空值（而 `npm whoami` 正常），导致 `tools/release.mjs` 的
+  EOTP done-url 轮询没带 `Bearer`、被 registry 403 拒绝。现在 `readNpmToken` 先直接读用户
+  `~/.npmrc`（尊重 `NPM_CONFIG_USERCONFIG`，支持 `//…npmjs.org/:_authToken` 与旧式
+  `_auth` 的 base64 `x-access-token:token` 身份），读不到才退回 `npm config get`；
+  新增纯函数 `extractNpmToken` 与对应单测。
+- **测试**：全量 1457 项 / 0 fail；`tools/gate-baseline.json` 同步到 1457。
 
 ## [1.6.2] — 2026-12-13
 
